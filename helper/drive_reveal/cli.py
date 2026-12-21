@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 from . import ids
-from .drivefs import ResolveError, Resolved, mount_point, resolve
+from .drivefs import ResolveError, Resolved, mount_points, resolve
 from .reveal import RevealError, reveal
 
 EXIT_OK, EXIT_NOT_FOUND, EXIT_ERROR = 0, 2, 1
@@ -53,9 +53,14 @@ def _resolve_target(target: str) -> Resolved:
 
     if item in (ids.MY_DRIVE, ids.SHARED_DRIVES):
         name = "My Drive" if item == ids.MY_DRIVE else "Shared drives"
-        path = Path(mount_point()) / name
+        # The primary mount first; a personal account has no Shared drives folder, so
+        # take the first mount that has the one asked for.
+        mounts = mount_points()
+        path = next(
+            (m / name for m in mounts if (m / name).is_dir()), Path(mounts[0]) / name
+        )
         if not path.is_dir():
-            raise ResolveError(f"{name} is not present in the local Drive mount")
+            raise ResolveError(f"{name} is not present in any local Drive mount")
         return Resolved(
             path=path, relative=Path(name), name=name,
             is_folder=True, account_id="-",

@@ -26,6 +26,8 @@ helper/drive-reveal.py
    │  1. find the mount point       ← DriveFS/root_preference_sqlite.db
    │  2. ID → stable_id → walk parents to a root
    │                                 ← DriveFS/<account>/metadata_sqlite_db
+   │     folders with no name there are named from the mount,
+   │     which tags every entry with its Drive ID
    │  3. join: G:\ + Shared drives\WORK\2. PROJECTS
    ▼
 explorer.exe /select,<path>     or     open -R <path>
@@ -128,6 +130,16 @@ guessing — so the worst case is less precision, never a wrong folder.
 | **Windows** | verified | verified | verified | loads temporarily; needs signing to persist |
 | **macOS** | verified | verified | untested | untested |
 
+**Drive for desktop 135 (December 2026) broke Windows twice over; both fixed and verified on
+a two-account PC.** It renamed each mount from `Google Drive` to `<email> - Google Drive`, so
+the helper stopped recognising its own mount records and fell back to probing drive letters
+from Z: down, which made the personal account's H: the primary mount. And it stopped keeping
+a name for a large share of folders (106k of 146k items in one shared drive had a missing
+ancestor), so most clicks failed with *Path walk left the known item tree*. The helper now
+maps accounts to mounts by email and reads missing names from the mount itself. **On macOS
+the name fallback is written but unverified**: it reads the `com.google.drivefs.item-id#S`
+xattr, and `test_live.py`'s *folder names missing from the metadata* section is the check.
+
 The macOS half is now verified on a real Mac (2-account Drive setup): `tests/test_live.py`
 resolves real items to real paths, `install_macos.sh` installs cleanly, and the AppleScript
 applet correctly receives the `gdrivereveal://` Apple Event and opens Finder —
@@ -169,10 +181,18 @@ AppleScript applet turns out to be a dead end.
   for desktop's accounts, so it is ignored. Each account gets its own mount — a second
   drive letter on Windows, a second `~/Library/CloudStorage/GoogleDrive-<email>` on macOS —
   and the resolver picks the matching one. On macOS, the File Provider domain metadata
-  maps each mount to DriveFS's account ID exactly; elsewhere, the resolver uses the mount
-  that actually contains the path it built and refuses ambiguous shared-drive names.
-  One exception: a bare `My Drive` or `Shared drives` root URL is genuinely ambiguous
-  across accounts and resolves to the primary mount.
+  maps each mount to DriveFS's account ID exactly; on Windows, Drive 135+ names each mount
+  `<email> - Google Drive` and the account's metadata records its email, which is just as
+  exact. Without either link, the resolver uses the mount that actually contains the path
+  it built and refuses ambiguous shared-drive names. One exception: a bare `My Drive` root
+  URL is genuinely ambiguous across accounts and resolves to the primary mount (the first
+  account signed in to Drive for desktop); `Shared drives` goes to the first mount that
+  has one.
+- **Folder names missing from Drive's metadata** (Drive 135+) are read from the mount, one
+  Drive-ID lookup per entry in the folder until the right one turns up. Folders are checked
+  first, so a folder resolves in about a second. A file with no name record of its own, in a
+  folder of hundreds of files, takes longer: 5-9 s for 600-1,000 renders on first touch,
+  about a second once Drive has cached them.
 - **Trashed items** still resolve, to the path they had before being trashed. That path
   will not exist, so you get the parent folder.
 - **The schema is undocumented.** A Drive for desktop update could change it. That is what
