@@ -19,8 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "helper"))
 from drive_reveal import ids                                    # noqa: E402
 from drive_reveal.cli import main                               # noqa: E402
 from drive_reveal.drivefs import (                              # noqa: E402
-    ResolveError, _best_mount, _mount_for_account, _read_only,
-    _shared_drive_is_mounted, account_dirs, mount_point, mount_points, resolve,
+    ResolveError, _best_mount, _drive_media, _mount_for_account, _read_only,
+    _shared_drive_is_mounted, account_dirs, account_email, drivefs_dir, mount_point,
+    mount_points, resolve,
 )
 
 PASS, FAIL = "  ok  ", " FAIL "
@@ -88,11 +89,22 @@ def test_environment() -> None:
     check("mount point is a real Drive mount", mount.is_dir(), str(mount))
     check("mount exposes My Drive or Shared drives",
           any((mount / n).is_dir() for n in ("My Drive", "Shared drives")))
-    if sys.platform == "darwin":
+    if sys.platform in ("darwin", "win32"):
         mapped = [_mount_for_account(account.name, mount_points()) for account in accounts]
-        check("every macOS account maps to its own mount",
+        check("every account maps to its own mount",
               all(mapped) and len(set(mapped)) == len(accounts),
-              ", ".join(str(path) for path in mapped))
+              ", ".join(f"{account_email(a) or a.name} -> {m}"
+                        for a, m in zip(accounts, mapped)))
+    if sys.platform == "win32":
+        # Drive 135 renamed mounts '<email> - Google Drive'. Missing that made the
+        # helper fall back to probing letters Z..D, which put whichever account had the
+        # later letter first -- so My Drive links opened the wrong account.
+        recorded = _drive_media(drivefs_dir())
+        check("Drive's own mount records are read",
+              bool(recorded), ", ".join(f"{name} = {path}" for name, path in recorded))
+        if recorded:
+            check("primary mount is Drive's first recorded mount, not a probed letter",
+                  mount == recorded[0][1], f"primary {mount}, first recorded {recorded[0][1]}")
 
 
 def test_multiple_mounts() -> None:
@@ -216,6 +228,53 @@ def test_resolves_real_items() -> None:
         check(f"{label} ({ok}/{len(rows)} exist on disk)", missing == 0, first_problem)
 
 
+def test_names_missing_from_metadata() -> None:
+    """Drive 135 leaves many folders without an `items` row: link and ID, but no name.
+
+    On 2026-12-21 that was 106k of 146k items in one shared drive, and every one of them
+    failed with 'Path walk left the known item tree'. The fixed-order samples above
+    never hit them, because they take the lowest stable IDs, which still had rows. These
+    sample at random from exactly the affected population, in every account.
+    """
+    print("\n== folder names missing from the metadata ==")
+    groups = {
+        "item under a folder with no row": """
+            SELECT i.id FROM items i JOIN stable_parents p ON p.item_stable_id = i.stable_id
+            WHERE p.parent_stable_id NOT IN (SELECT stable_id FROM items)
+              AND p.parent_stable_id IN (SELECT stable_id FROM stable_ids)
+              AND i.trashed = 0 AND i.is_tombstone = 0""",
+        "item with no row of its own": """
+            SELECT s.cloud_id FROM stable_ids s
+            JOIN stable_parents p ON p.item_stable_id = s.stable_id
+            WHERE s.stable_id NOT IN (SELECT stable_id FROM items)""",
+    }
+    for account in account_dirs():
+        for label, sql in groups.items():
+            with closing(_read_only(account / "metadata_sqlite_db")) as db:
+                rows = list(db.execute(sql + " ORDER BY random() LIMIT 6"))
+            if not rows:
+                print(f"[ skip ] {account.name} {label}: none present")
+                continue
+            ok = shared_with_me = 0
+            problem = ""
+            for (cloud_id,) in rows:
+                try:
+                    found = resolve(cloud_id)
+                except ResolveError as exc:
+                    # A shared-with-me item has no local location; saying so is right.
+                    if "Shared with me" in str(exc):
+                        shared_with_me += 1
+                    else:
+                        problem = problem or f"{cloud_id}: {exc}"
+                    continue
+                if found.path.exists():
+                    ok += 1
+                else:
+                    problem = problem or f"{found.path} does not exist on disk"
+            check(f"{account.name} {label} ({ok} found, {shared_with_me} shared-with-me, "
+                  f"of {len(rows)})", not problem, problem[:160])
+
+
 def test_orphans_fail_cleanly() -> None:
     print("\n== items with no local location ==")
     # NB: no `stable_id != team_drive_stable_id` here. That comparison is NULL, not true,
@@ -269,6 +328,7 @@ if __name__ == "__main__":
     test_environment()
     test_multiple_mounts()
     test_resolves_real_items()
+    test_names_missing_from_metadata()
     test_orphans_fail_cleanly()
     test_unknown_id()
     test_cli_contract()
